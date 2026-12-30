@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   pickup:
-    runs-on: openci-2vcpu
+    runs-on: capq-all-201058
     timeout-minutes: 5
     steps:
       - run: date -u +%FT%TZ; nproc
