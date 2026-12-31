@@ -1,0 +1,55 @@
+name: tail check
+on:
+  push:
+    branches: [check/tail]
+permissions: { contents: read }
+jobs:
+  tail:
+    name: tail ${{ matrix.at }}
+    runs-on: ${{ matrix.at }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [openci-2vcpu, openci-4vcpu]
+    steps:
+      - name: Check
+        shell: bash
+        run: |
+          set +e
+          echo "HOST $(lscpu | sed -n 's/^Model name: *//p' | head -1) | $(uname -r)"; grep -E 'squashfs|overlay' /proc/self/mountinfo | cut -c1-300; cat /proc/filesystems | grep squash
+          cd /tmp; cat > tail.c <<'E'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+          #include <sys/stat.h>
+          // stdin: paths. Bytes between the end of a file and the end of its last page must read as zero (mmap(2)).
+          int main(int c, char **v) {
+            char p[4096]; long files = 0, bad = 0; int show = atoi(v[1]);
+            while (fgets(p, sizeof p, stdin)) {
+              p[strcspn(p, "\n")] = 0; struct stat s; int f = open(p, O_RDONLY); if (f < 0) continue;
+              if (!fstat(f, &s) && S_ISREG(s.st_mode) && s.st_size % 4096) {
+                off_t at = s.st_size / 4096 * 4096; unsigned char *m = mmap(0, 4096, PROT_READ, MAP_PRIVATE, f, at);
+                if (m != MAP_FAILED) { files++; int n = 0; for (int i = s.st_size % 4096; i < 4096; i++) n += m[i] != 0;
+                  if (n) { bad++; if (show-- > 0) printf("  BADTAIL %s size %ld nonzero %d\n", p, (long)s.st_size, n); } munmap(m, 4096); }
+              }
+              close(f);
+            }
+            printf("files %ld bad %ld\n", files, bad); return 0;
+          }
+          E
+          gcc -O2 -o tail tail.c || exit 1
+          printf '#include <immintrin.h>\nint f(void){return 0;}\n' > a.c
+          H=$(clang-18 -print-resource-dir)/include
+          comp() { ok=0; for i in $(seq 20); do clang-18 -O2 -c a.c -o a.o 2>/tmp/err && ok=$((ok+1)); done; echo "$1 clang $ok/20"; [ $ok = 20 ] || head -c 700 /tmp/err | cat -v; }
+          scan() { echo "$1 headers: $(find $H -type f | ./tail 8)"; echo "$1 usr: $(find /usr /opt -xdev -type f 2>/dev/null | ./tail 4)"; }
+          comp START; scan START
+          sync; sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
+          comp DROPPED; scan DROPPED
+          sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'; find $H -type f -print0 | xargs -0 -P16 -n1 cat > /dev/null
+          comp PARALLEL; echo "PARALLEL headers: $(find $H -type f | ./tail 8)"
+          mkdir -p /tmp/copy && cp -r $H/. /tmp/copy/ && echo "COPY headers: $(find /tmp/copy -type f | ./tail 8)"
+          true
